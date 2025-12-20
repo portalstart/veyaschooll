@@ -794,6 +794,73 @@
         // ==========================================
         // FUNCIONES DE UTILIDAD
         // ==========================================
+
+        function emojiToDataURL(emoji, size = 64) {
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.font = `${size * 0.8}px serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(emoji, size / 2, size / 2);
+            return canvas.toDataURL();
+        }
+
+        function getGradingInfo(score) {
+            let faceIcon, starsHtml, description, bgColor, simpleStars;
+
+            if (score >= 90) {
+                // 90–100: Excelente	😄 + ⭐⭐⭐⭐⭐ brillantes
+                faceIcon = '😄';
+                starsHtml = '<span style="color:gold">⭐⭐⭐⭐⭐</span>';
+                simpleStars = '⭐⭐⭐⭐⭐';
+                description = 'Has superado todas las metas.';
+                bgColor = 'bg-yellow-500'; // Tailwind class mapping equivalent
+                label = '¡Meta superada, eres imparable!';
+                colorCode = '#FBBC04';
+            } else if (score >= 80) {
+                // 80–89: Bien	🙂 + ⭐⭐⭐⭐ brillantes
+                faceIcon = '🙂';
+                starsHtml = '<span style="color:gold">⭐⭐⭐⭐</span>';
+                simpleStars = '⭐⭐⭐⭐';
+                description = 'Sigue esforzándote.';
+                bgColor = 'bg-green-500';
+                label = '¡Logro increíble, mucho ánimo!';
+                colorCode = '#34A853';
+            } else if (score >= 70) {
+                // 70–79: Bueno	😐 + ⭐⭐⭐ normales
+                faceIcon = '😐';
+                starsHtml = '⭐⭐⭐';
+                simpleStars = '⭐⭐⭐';
+                description = 'Hay cosas que puedes mejorar.';
+                bgColor = 'bg-blue-500';
+                label = '¡Excelente progreso, tú puedes!';
+                colorCode = '#4285F4';
+            } else if (score >= 60) {
+                // 60–69: Regular	😕 + ⭐⭐ normales
+                faceIcon = '😕';
+                starsHtml = '⭐⭐';
+                simpleStars = '⭐⭐';
+                description = 'Necesitas más práctica en algunas áreas.';
+                bgColor = 'bg-orange-500';
+                label = '¡Sigue practicando sin parar!';
+                colorCode = '#FFA726';
+            } else {
+                // < 60: Debe mejorar	😞 + ⭐ naranja o roja
+                faceIcon = '😞';
+                // Using a single, distinct star to emphasize the need for improvement
+                starsHtml = `<span class="icon-star star-fail">⭐</span>`;
+                simpleStars = '⭐';
+                description = 'Pide apoyo en clase.';
+                bgColor = 'bg-red-500';
+                label = '¡Busca apoyo, adelante!';
+                colorCode = '#EA4335';
+            }
+
+            return { faceIcon, starsHtml, simpleStars, description, bgColor, label, colorCode };
+        }
+
         function showNotification(message, type = 'info') {
             const notification = document.createElement('div');
             notification.className = `notification alert-${type}`;
@@ -1878,6 +1945,10 @@
                             id,
                             nombre_completo,
                             codigo_estudiante
+                        ),
+                        secciones (
+                            id,
+                            nombre
                         )
                     `)
                     .eq('activo', true);
@@ -1901,26 +1972,38 @@
             const año = new Date().getFullYear();
 
             // Verificar si ya está inscrito
-            const { data: existing } = await supabaseClient
+            // Usamos maybeSingle para evitar error JSON si no encuentra nada
+            const { data: existing, error } = await supabaseClient
                 .from('estudiante_cursos')
                 .select('id')
                 .eq('estudiante_id', estudianteId)
                 .eq('curso_id', cursoId)
                 .eq('año', año)
-                .single();
+                .maybeSingle();
+
+            if (error) {
+                console.error("Error verificando inscripción:", error);
+                return null;
+            }
 
             if (existing) {
                 console.log('Estudiante ya inscrito en este curso');
                 return null;
             }
 
-            return await insertData('estudiante_cursos', {
+            // Construir payload asegurando que seccionId no sea string vacío
+            const payload = {
                 estudiante_id: estudianteId,
                 curso_id: cursoId,
-                seccion_id: seccionId,
                 año: año,
                 activo: true
-            });
+            };
+
+            if (seccionId && seccionId !== "") {
+                payload.seccion_id = seccionId;
+            }
+
+            return await insertData('estudiante_cursos', payload);
         }
 
         //Inscribir grado completo
@@ -1935,10 +2018,7 @@
                 .eq('grado_id', gradoId)
                 .eq('activo', true);
 
-            // ✅ CORRECCIÓN CRÍTICA: 
-            // Si el usuario seleccionó una sección específica (ej. Sección A),
-            // FILTRAMOS para obtener SOLO los estudiantes que pertenecen a esa sección.
-            if (seccionId) {
+            if (seccionId && seccionId !== "") {
                 query = query.eq('seccion_id', seccionId);
             }
 
@@ -1961,12 +2041,11 @@
 
             // 2. Inscribir a cada estudiante encontrado
             for (const estudiante of estudiantes) {
-                // Llamamos a la función individual, pasando la misma sección destino
                 const result = await inscribirEstudiante(estudiante.id, cursoId, seccionId);
                 if (result) inscritos++;
             }
 
-            showNotification(`${inscritos} estudiantes inscritos exitosamente en la sección seleccionada.`, 'success');
+            showNotification(`${inscritos} estudiantes inscritos exitosamente.`, 'success');
             return inscritos;
         }
 
@@ -2287,24 +2366,32 @@
                 const acumuladoPorCurso = {}; // Suma de puntos netos
                 const acumuladoPorUnidad = {};
 
+                const maximoPorCurso = {}; // Suma de puntaje_maximo (para running percentage)
+                const maximoPorUnidad = {};
+
                 if (todasNotas) {
                     todasNotas.forEach(n => {
                         const act = n.actividades;
-                        const notaIngresada = parseFloat(n.nota) || 0; // Ej: 100
-                        const valorActividad = parseFloat(act.puntaje_maximo) || 0; // Ej: 15 pts
+                        const notaIngresada = parseFloat(n.nota) || 0;
+                        const valorActividad = parseFloat(act.puntaje_maximo) || 0;
 
                         // CALCULO PONDERADO: (100 / 100) * 15 = 15 pts netos
-                        // Si saca 80: (80 / 100) * 15 = 12 pts netos
                         const puntosNetos = (notaIngresada / 100) * valorActividad;
 
                         // Sumar al Curso
                         if (!acumuladoPorCurso[act.curso_id]) acumuladoPorCurso[act.curso_id] = 0;
                         acumuladoPorCurso[act.curso_id] += puntosNetos;
 
+                        if (!maximoPorCurso[act.curso_id]) maximoPorCurso[act.curso_id] = 0;
+                        maximoPorCurso[act.curso_id] += valorActividad;
+
                         // Sumar a la Unidad
                         const keyUnidad = `${act.curso_id}_${act.unidad_id}`;
                         if (!acumuladoPorUnidad[keyUnidad]) acumuladoPorUnidad[keyUnidad] = 0;
                         acumuladoPorUnidad[keyUnidad] += puntosNetos;
+
+                        if (!maximoPorUnidad[keyUnidad]) maximoPorUnidad[keyUnidad] = 0;
+                        maximoPorUnidad[keyUnidad] += valorActividad;
                     });
                 }
 
@@ -2312,12 +2399,24 @@
                 const promediosCursoFinal = {};
                 const promediosUnidadFinal = {};
 
-                Object.keys(acumuladoPorCurso).forEach(k => promediosCursoFinal[k] = acumuladoPorCurso[k].toFixed(2));
-                Object.keys(acumuladoPorUnidad).forEach(k => promediosUnidadFinal[k] = acumuladoPorUnidad[k].toFixed(2));
+                // Guardamos tabien los maximos en cache
+                const maximosCursoFinal = {};
+                const maximosUnidadFinal = {};
+
+                Object.keys(acumuladoPorCurso).forEach(k => {
+                    promediosCursoFinal[k] = acumuladoPorCurso[k].toFixed(2);
+                    maximosCursoFinal[k] = maximoPorCurso[k].toFixed(2);
+                });
+                Object.keys(acumuladoPorUnidad).forEach(k => {
+                    promediosUnidadFinal[k] = acumuladoPorUnidad[k].toFixed(2);
+                    maximosUnidadFinal[k] = maximoPorUnidad[k].toFixed(2);
+                });
 
                 return {
                     porCurso: promediosCursoFinal,
-                    porUnidad: promediosUnidadFinal
+                    porUnidad: promediosUnidadFinal,
+                    maxPorCurso: maximosCursoFinal,
+                    maxPorUnidad: maximosUnidadFinal
                 };
 
             } catch (error) {
@@ -2326,74 +2425,37 @@
             }
         }// finaliza el calculo
 
-        // Calcular promedio de una unidad específica
+        // ✅ CALCULO DE PROMEDIOS (CENTRALIZADO Y OPTIMIZADO)
         async function calcularPromedioUnidad(estudianteId, cursoId, unidadId) {
-            // Si no hay caché o es otro estudiante, calcular todo
             if (!cachePromedios || cacheEstudianteId !== estudianteId) {
-                console.log('🔄 Recalculando caché para estudiante:', estudianteId);
-                cachePromedios = await calcularTodosPromedios(estudianteId, [cursoId]);
+                const cursoIds = app.data.misCursos?.map(mc => mc.curso_id) || [cursoId];
+                cachePromedios = await calcularTodosPromedios(estudianteId, cursoIds);
                 cacheEstudianteId = estudianteId;
             }
-
             const key = `${cursoId}_${unidadId}`;
-            return cachePromedios.porUnidad[key] || '0.00';
+            const puntos = parseFloat(cachePromedios.porUnidad[key] || 0);
+            const max = parseFloat(cachePromedios.maxPorUnidad[key] || 0);
+            return max > 0 ? ((puntos / max) * 100).toFixed(2) : '0.00';
         }
 
-        // Calcular promedio de un curso completo
         async function calcularPromedioCurso(estudianteId, cursoId) {
-            // Si no hay caché o es otro estudiante, calcular todo
             if (!cachePromedios || cacheEstudianteId !== estudianteId) {
-                console.log('🔄 Recalculando caché para estudiante:', estudianteId);
-                cachePromedios = await calcularTodosPromedios(estudianteId, [cursoId]);
+                const cursoIds = app.data.misCursos?.map(mc => mc.curso_id) || [cursoId];
+                cachePromedios = await calcularTodosPromedios(estudianteId, cursoIds);
                 cacheEstudianteId = estudianteId;
             }
-
-            return cachePromedios.porCurso[cursoId] || '0.00';
+            const puntos = parseFloat(cachePromedios.porCurso[cursoId] || 0);
+            const max = parseFloat(cachePromedios.maxPorCurso[cursoId] || 0);
+            return max > 0 ? ((puntos / max) * 100).toFixed(2) : '0.00';
         }
 
-        // Limpiar caché cuando se actualizan notas
         function limpiarCachePromedios() {
-            console.log('🧹 Limpiando caché de promedios');
             cachePromedios = null;
             cacheEstudianteId = null;
         }
 
-
-
-        // ✅ REEMPLAZO: calcularPromedioUnidad (optimizada con caché)
-        async function calcularPromedioUnidad(estudianteId, cursoId, unidadId) {
-            // Si no hay caché o es otro estudiante, calcular todo
-            if (!cachePromedios || cacheEstudianteId !== estudianteId) {
-                console.log('🔄 Recalculando caché para estudiante:', estudianteId);
-                cachePromedios = await calcularTodosPromedios(estudianteId, [cursoId]);
-                cacheEstudianteId = estudianteId;
-            }
-
-            const key = `${cursoId}_${unidadId}`;
-            return cachePromedios.porUnidad[key] || '0.00';
-        }
-
-        // ✅ REEMPLAZO: calcularPromedioCurso (optimizada con caché)
-        async function calcularPromedioCurso(estudianteId, cursoId) {
-            // Si no hay caché o es otro estudiante, calcular todo
-            if (!cachePromedios || cacheEstudianteId !== estudianteId) {
-                console.log('🔄 Recalculando caché para estudiante:', estudianteId);
-                cachePromedios = await calcularTodosPromedios(estudianteId, [cursoId]);
-                cacheEstudianteId = estudianteId;
-            }
-
-            return cachePromedios.porCurso[cursoId] || '0.00';
-        }
-
-        // Función para limpiar caché cuando se actualizan notas
-        function limpiarCachePromedios() {
-            console.log('🧹 Limpiando caché de promedios');
-            cachePromedios = null;
-            cacheEstudianteId = null;
-        }
-
-        // ✅ REEMPLAZO: calcularPromedioUnidad (optimizada con caché)
-        async function calcularPromedioUnidad(estudianteId, cursoId, unidadId) {
+        // ✅ NUEVO: Función para obtener datos completos (Puntos y Máximo)
+        async function obtenerDatosPromedio(estudianteId, cursoId, unidadId = null) {
             // Si no hay caché o es otro estudiante, calcular todo
             if (!cachePromedios || cacheEstudianteId !== estudianteId) {
                 const cursoIds = app.data.misCursos?.map(mc => mc.curso_id) || [cursoId];
@@ -2401,26 +2463,18 @@
                 cacheEstudianteId = estudianteId;
             }
 
-            const key = `${cursoId}_${unidadId}`;
-            return cachePromedios.porUnidad[key] || '0.00';
-        }
-
-        // ✅ REEMPLAZO: calcularPromedioCurso (optimizada con caché)
-        async function calcularPromedioCurso(estudianteId, cursoId) {
-            // Si no hay caché o es otro estudiante, calcular todo
-            if (!cachePromedios || cacheEstudianteId !== estudianteId) {
-                const cursoIds = app.data.misCursos?.map(mc => mc.curso_id) || [cursoId];
-                cachePromedios = await calcularTodosPromedios(estudianteId, cursoIds);
-                cacheEstudianteId = estudianteId;
+            if (unidadId) {
+                const key = `${cursoId}_${unidadId}`;
+                return {
+                    puntos: parseFloat(cachePromedios.porUnidad[key] || 0),
+                    max: parseFloat(cachePromedios.maxPorUnidad[key] || 0)
+                };
+            } else {
+                return {
+                    puntos: parseFloat(cachePromedios.porCurso[cursoId] || 0),
+                    max: parseFloat(cachePromedios.maxPorCurso[cursoId] || 0)
+                };
             }
-
-            return cachePromedios.porCurso[cursoId] || '0.00';
-        }
-
-        // Función para limpiar caché cuando se actualizan notas
-        function limpiarCachePromedios() {
-            cachePromedios = null;
-            cacheEstudianteId = null;
         }
         // ==========================================
         // LIBRO DE CALIFICACIONES (DEFINITIVO)
@@ -2430,7 +2484,7 @@
             await loadActividades(cursoId, gradoId, seccionId);
 
             const { data: cursoData } = await supabaseClient
-                .from('cursos').select('nombre').eq('id', cursoId).single();
+                .from('cursos').select('nombre, descripcion').eq('id', cursoId).single();
 
             const { data: estudiantesCurso } = await supabaseClient
                 .from('estudiante_cursos')
@@ -2512,6 +2566,7 @@
                                 ${estudiantesCurso && estudiantesCurso.length > 0 ? estudiantesCurso.map(ec => {
                 const est = ec.profiles;
                 let sumaPuntosNetos = 0;
+                let sumaMaximos = 0; // Para calcular porcentaje real
 
                 const filaCeldas = app.data.actividades.map(act => {
                     const key = `${est.id}_${act.id}`;
@@ -2522,7 +2577,24 @@
                     if (nota !== '') {
                         const puntos = (parseFloat(nota) / 100) * act.puntaje_maximo;
                         sumaPuntosNetos += puntos;
+                        sumaMaximos += act.puntaje_maximo;
                     }
+
+                    // --- LOGICA DE VISUALIZACIÓN DE ICONOS EN EL LIBRO ---
+                    let displayExtra = '';
+                    const isIconMode = cursoData.descripcion && cursoData.descripcion.includes('[ICONOS]');
+
+                    if (isIconMode && nota !== '') {
+                        const info = getGradingInfo(parseFloat(nota));
+                        displayExtra = `<div style="font-size: 0.85rem; margin-top: 2px; line-height: 1.1;" title="${info.label}">${info.faceIcon}<br>${info.label}</div>`;
+                    }
+                    // -----------------------------------------------------
+
+                    // ✅ RESTRICCIÓN: Si ya hay nota y no es modo supervisión, deshabilitar
+                    const isDisabled = (nota !== '' && !esSupervision) ? 'disabled' : '';
+                    const toolTipText = (nota !== '' && !esSupervision)
+                        ? `${infoAudit}\n(Solo el coordinador puede modificar esta nota)`
+                        : infoAudit;
 
                     return `
                                             <td style="text-align:center;">
@@ -2533,15 +2605,31 @@
                                                        value="${nota}"
                                                        min="0"
                                                        max="100" 
-                                                       title="${infoAudit}"
+                                                       title="${toolTipText}"
                                                        step="0.01"
+                                                       ${isDisabled}
                                                        placeholder="0-100">
+                                                ${displayExtra}
                                             </td>
                                         `;
                 }).join('');
 
-                // Color del promedio
-                const colorProm = sumaPuntosNetos < 60 ? 'red' : 'green';
+                // ✅ CALCULO DE PROMEDIO FINAL (PORCENTAJE 0-100%)
+                const porcentajeFila = sumaMaximos > 0 ? (sumaPuntosNetos / sumaMaximos) * 100 : 0;
+                const colorProm = porcentajeFila < 60 ? 'red' : 'green';
+                let promedioDisplay = porcentajeFila.toFixed(2);
+
+                const isIconModeProm = cursoData.descripcion && cursoData.descripcion.includes('[ICONOS]');
+
+                if (isIconModeProm) {
+                    const infoProm = getGradingInfo(porcentajeFila);
+                    promedioDisplay = `
+                        <div>${promedioDisplay}%</div>
+                        <div style="font-size: 1.1rem;" title="${infoProm.label}">${infoProm.faceIcon} ${infoProm.label}</div>
+                    `;
+                } else {
+                    promedioDisplay = `<div>${promedioDisplay}</div>`;
+                }
 
                 return `
                                         <tr>
@@ -2550,7 +2638,7 @@
                                             </td>
                                             ${filaCeldas}
                                             <td style="font-weight: bold; color: ${colorProm}; text-align:center; font-size:1.1em;">
-                                                ${sumaPuntosNetos.toFixed(2)}
+                                                ${promedioDisplay}
                                             </td>
                                         </tr>
                                     `;
@@ -2562,10 +2650,11 @@
             `;
 
             window.guardarTodasNotasLibro = async function () {
-                const inputs = document.querySelectorAll('.nota-gradebook');
+                const inputs = document.querySelectorAll('.nota-gradebook:not(:disabled)');
                 const btn = document.querySelector('.btn-success');
                 if (btn) { btn.disabled = true; btn.textContent = '💾 Guardando...'; }
 
+                let hayCambios = false;
                 for (const input of inputs) {
                     const nota = input.value;
                     if (nota !== '' && nota !== null) {
@@ -2577,13 +2666,22 @@
                             return;
                         }
                         await guardarNota(input.dataset.estudiante, input.dataset.actividad, parseFloat(nota), '');
+                        hayCambios = true;
                     }
                 }
-                limpiarCachePromedios();
+
+                if (hayCambios) {
+                    limpiarCachePromedios();
+                    showNotification('Notas guardadas exitosamente.', 'success');
+                    // ✅ RECARGAR EL LIBRO PARA BLOQUEAR LOS NUEVOS INPUTS
+                    await abrirLibroCalificaciones(cursoId, gradoId, seccionId, esSupervision);
+                } else {
+                    showNotification('No hay nuevas notas para guardar.', 'info');
+                }
+
                 if (btn) { btn.disabled = false; btn.textContent = '💾 Guardar Cambios'; }
-                showNotification('Notas guardadas. (Escala 0-100%)', 'success');
             };
-        }//fin de libro calificaciones
+        } //fin de libro calificaciones
 
         // ==========================================
         // MODALES (se mantienen los anteriores y se agregan nuevos)
@@ -3615,7 +3713,7 @@
                                         <tr>
                                             <td><span class="badge badge-primary">${c.codigo || 'N/A'}</span></td>
                                             <td><strong>${c.nombre}</strong></td>
-                                            <td>${c.descripcion || '-'}</td>
+                                            <td>${(c.descripcion || '-').replace('[ICONOS]', '').trim()}</td>
                                             <td>
                                                 <div class="btn-group">
                                                     <button class="btn btn-sm btn-secondary" onclick="editCurso('${c.id}')">
@@ -3875,6 +3973,7 @@
             html += '<th>Nombre</th>';
             html += '<th>Grado y Sección</th>'; // ✅ Cabecera actualizada
             html += '<th>Email</th>';
+            html += '<th>Estado</th>';
             html += '<th>Acciones</th>';
             html += '</tr></thead><tbody>';
 
@@ -3898,14 +3997,18 @@
 
                 // ✅ MOSTRAR GRADO Y SECCIÓN JUNTOS
                 html += '<td>' + (e.grado_nombre || 'Sin grado') + '<br>' + nombreSeccion + '</td>';
+                html += '<td>' + (e.email || 'N/A') + '</td>';
 
-                html += '<td>' + e.email + '</td>';
+                const estadoBadge = e.activo
+                    ? '<span class="badge badge-success">Activo</span>'
+                    : '<span class="badge badge-danger">Inactivo</span>';
+                html += '<td>' + estadoBadge + '</td>';
+
                 html += '<td><div class="btn-group">';
                 // Botón editar (Llama a la función nueva que pondremos en el paso 2)
                 html += '<button class="btn btn-sm btn-secondary" onclick="editEstudiante(\'' + e.id + '\')">✏️</button>';
                 // ✅ NUEVO: Botón Eliminar
                 html += '<button class="btn btn-sm btn-danger" onclick="deleteEstudiante(\'' + e.id + '\')">🗑️</button>';
-                html += '<button class="btn btn-sm btn-primary" onclick="verBoletaEstudiante(\'' + e.id + '\', \'' + nombreSeguro + '\')">👁️</button>';
                 html += '</div></td>';
                 html += '</tr>';
             });
@@ -5280,6 +5383,7 @@
                     const estudianteCodigo = i.profiles?.codigo_estudiante || 'N/A';
                     const cursoNombre = i.cursos?.nombre || 'N/A';
                     const cursoCodigo = i.cursos?.codigo || 'N/A';
+                    const seccionNombre = i.secciones?.nombre ? `Sección ${i.secciones.nombre}` : '';
 
                     return `
                                                 <tr>
@@ -5288,6 +5392,7 @@
                                                     <td>
                                                         ${cursoNombre}
                                                         <span class="badge badge-info">${cursoCodigo}</span>
+                                                        ${seccionNombre ? `<span class="badge badge-primary">${seccionNombre}</span>` : ''}
                                                     </td>
                                                     <td>${i.año || 'N/A'}</td>
                                                     <td>
@@ -5344,12 +5449,12 @@
                             <div class="curso-disponible">
                                 <div>
                                     <h4>${curso.nombre}</h4>
-                                    <p>${curso.descripcion || 'Sin descripción'}</p>
+                                    <p>${(curso.descripcion || 'Sin descripción').replace('[ICONOS]', '').trim()}</p>
                                     <span class="badge badge-info">${curso.codigo || 'Sin código'}</span>
                                     ${curso.grados ? `<span class="badge badge-primary">${curso.grados.nombre}</span>` : ''}
                                 </div>
-                                <div>
-                                    <button class="btn btn-sm btn-success" onclick="mostrarSeccionesParaAsignar('${curso.id}', '${curso.nombre}')">
+                                 <div>
+                                    <button class="btn btn-sm btn-success" onclick="mostrarSeccionesParaAsignar('${curso.id}', '${curso.nombre}', '${curso.grado_id || ''}')">
                                         ➕ Asignarme
                                     </button>
                                 </div>
@@ -5369,6 +5474,7 @@
                             <div class="asignacion-card">
                                 <div>
                                     <strong>${mc.cursos.nombre}</strong>
+                                    <span class="badge badge-primary">${mc.secciones?.grados?.nombre || ''}</span>
                                     <span class="badge badge-info">${mc.secciones?.nombre || 'Sin sección'}</span>
                                 </div>
                                 <button class="btn btn-sm btn-danger" onclick="desasignarCurso('${mc.id}')">
@@ -5381,8 +5487,13 @@
             `;
         }
 
-        async function mostrarSeccionesParaAsignar(cursoId, cursoNombre) {
+        async function mostrarSeccionesParaAsignar(cursoId, cursoNombre, gradoId) {
             await loadSecciones();
+            await loadGrados();
+
+            // Mapeo de grados para acceso rápido
+            const gradosMap = {};
+            app.data.grados.forEach(g => gradosMap[g.id] = g.nombre);
 
             const modal = openModal(`
                         <div class="modal-header">
@@ -5390,14 +5501,16 @@
                             <button class="close-modal" onclick="this.closest('.modal').remove()">×</button>
                         </div>
                         <p>Curso: <strong>${cursoNombre}</strong></p>
+
                         <form id="autoAsignarForm">
                             <div class="form-group">
-                                <label class="form-label">Sección *</label>
+                                <label class="form-label">Sección (Grado - Nombre) *</label>
                                 <select class="form-select" name="seccion_id" required>
                                     <option value="">Seleccionar sección...</option>
-                                    ${app.data.secciones.map(s => `
-                                        <option value="${s.id}">Sección ${s.nombre} (${s.año})</option>
-                                    `).join('')}
+                                    ${app.data.secciones.map(s => {
+                const nombreGrado = gradosMap[s.grado_id] || 'Grado no especificado';
+                return `<option value="${s.id}">${nombreGrado} - Sección ${s.nombre} (${s.año})</option>`;
+            }).join('')}
                                 </select>
                             </div>
                             <div class="btn-group">
@@ -5547,6 +5660,46 @@
             const curso = cursoObj ? cursoObj.cursos : { nombre: 'Curso', descripcion: '' };
             const nombreSeccion = cursoObj ? cursoObj.secciones.nombre : '';
 
+            // Lógica para toggle de modo (PERSISTENCIA EN DESCRIPCIÓN)
+            // Usamos un tag mágico [ICONOS] en la descripción para no tocar BD.
+            const TAG_ICONOS = '[ICONOS]';
+            const rawDescription = curso.descripcion || '';
+            const isIcons = rawDescription.includes(TAG_ICONOS);
+
+            // Descripción limpia para mostrar
+            const cleanDescription = rawDescription.replace(TAG_ICONOS, '').trim();
+
+            // Función interna para cambiar el modo
+            window.toggleModoCalificacion = async function (modoDestino) {
+                const currentIsIcons = curso.descripcion && curso.descripcion.includes(TAG_ICONOS);
+
+                let newDesc = rawDescription;
+                if (modoDestino === 'iconos' && !currentIsIcons) {
+                    newDesc = rawDescription + ' ' + TAG_ICONOS;
+                } else if (modoDestino === 'numerica' && currentIsIcons) {
+                    newDesc = rawDescription.replace(TAG_ICONOS, '').trim();
+                } else {
+                    return; // No hay cambio
+                }
+
+                if (confirm(`¿Cambiar modo a ${modoDestino.toUpperCase()}?`)) {
+                    const { error } = await supabaseClient
+                        .from('cursos')
+                        .update({ descripcion: newDesc })
+                        .eq('id', cursoId);
+
+                    if (!error) {
+                        // Actualizar dato local
+                        curso.descripcion = newDesc;
+                        // Recargar vista
+                        verDetallesCurso(cursoId, gradoId, seccionId);
+                        showNotification(`Modo cambiado a ${modoDestino}`, 'success');
+                    } else {
+                        showNotification('Error al cambiar modo: ' + error.message, 'danger');
+                    }
+                }
+            };
+
             const actividadesPorUnidad = {};
             app.data.unidades.forEach(u => {
                 actividadesPorUnidad[u.id] = app.data.actividades.filter(a => a.unidad_id === u.id);
@@ -5567,7 +5720,15 @@
                             </button>
                         </div>
                     </div>
-                    <p>${curso.descripcion || 'Sin descripción'}</p>
+                    <p>${cleanDescription || 'Sin descripción'}</p>
+                    
+                    <div class="mt-2 p-2" style="background: var(--bg-primary); border-radius: 8px; display: flex; align-items: center; justify-content: space-between;">
+                        <span><strong>Modo de Calificación:</strong> ${isIcons ? 'Iconos (Simpático)' : 'Numérico (Tradicional)'}</span>
+                        <div class="btn-group">
+                             <button class="btn btn-sm ${!isIcons ? 'btn-primary' : 'btn-secondary'}" onclick="toggleModoCalificacion('numerica')">🔢 1-100</button>
+                             <button class="btn btn-sm ${isIcons ? 'btn-primary' : 'btn-secondary'}" onclick="toggleModoCalificacion('iconos')">😄 Iconos</button>
+                        </div>
+                    </div>
                 </div>
 
                 ${app.data.unidades.length > 0 ? app.data.unidades.map(unidad => `
@@ -5699,14 +5860,33 @@
                         if (tieneNota) {
                             if (mostrarNotas) {
                                 borde = notaRaw >= 60 ? 'var(--success)' : 'var(--danger)';
-                                display = `
-                                    <div style="text-align:right;">
-                                        <strong style="font-size:1.2em; color:${borde}">
-                                            ${puntosNetos.toFixed(2)} / ${act.puntaje_maximo} pts
-                                        </strong><br>
-                                        <small style="color:#666;">(${notaRaw}% de la nota)</small>
-                                    </div>
-                                `;
+
+                                // --- LÓGICA DE ICONOS ESTUDIANTE ---
+                                const isIconMode = curso.descripcion && curso.descripcion.includes('[ICONOS]');
+
+                                if (isIconMode) {
+                                    const info = getGradingInfo(notaRaw);
+                                    // Sobreescribimos el display para usar la tarjeta de iconos
+                                    display = `
+                                        <div style="text-align:center;">
+                                            <div style="font-size: 2rem;">${info.faceIcon}</div>
+                                            <div style="font-size: 0.8rem;">${info.simpleStars}</div>
+                                            <span class="badge" style="background:${info.colorCode}; color:white;">${info.label}</span>
+                                        </div>
+                                    `;
+                                } else {
+                                    // MODO NORMAL (NUMÉRICO)
+                                    display = `
+                                        <div style="text-align:right;">
+                                            <strong style="font-size:1.2em; color:${borde}">
+                                                ${puntosNetos.toFixed(2)} / ${act.puntaje_maximo} pts
+                                            </strong><br>
+                                            <small style="color:#666;">(${notaRaw}% de la nota)</small>
+                                        </div>
+                                    `;
+                                }
+                                // -----------------------------------
+
                             } else {
                                 borde = 'var(--info)';
                                 display = '<span class="badge badge-info">🔒 Calificado</span>';
@@ -5734,6 +5914,91 @@
             html += '</div>';
             return html;
         }// finaliza vista estudiante
+
+        // ==========================================
+        // FUNCIÓN PARA DESCARGAR BOLETA PDF
+        // ==========================================
+        async function downloadBoletaPDF() {
+            try {
+                const { jsPDF } = window.jspdf;
+                const doc = new jsPDF();
+
+                // Datos de la institución
+                const institucionNombre = app.data.institucion?.nombre || 'Instituto Educativo';
+                const anio = new Date().getFullYear();
+
+                // Encabezado
+                doc.setFontSize(18);
+                doc.text(institucionNombre, 105, 20, { align: 'center' });
+                doc.setFontSize(14);
+                doc.text('BOLETA DE CALIFICACIONES', 105, 30, { align: 'center' });
+                doc.setFontSize(12);
+                doc.text(`Año Lectivo ${anio}`, 105, 40, { align: 'center' });
+
+                // Datos del Estudiante
+                doc.setFontSize(10);
+                doc.text(`Estudiante: ${app.currentUser.nombre_completo}`, 14, 55);
+                doc.text(`Código: ${app.currentUser.codigo_estudiante || 'N/A'}`, 14, 60);
+                doc.text(`Email: ${app.currentUser.email}`, 14, 65);
+                doc.text(`Fecha de impresión: ${new Date().toLocaleDateString()}`, 14, 70);
+
+                // Preparar datos para la tabla
+                const headers = [['CURSO', ...app.data.unidades.map(u => `U${u.numero}`), 'PROM.']];
+                const rows = [];
+
+                let sumaPromedios = 0;
+                let cursosConNotas = 0;
+
+                for (const mc of app.data.misCursos) {
+                    const curso = mc.cursos;
+                    const rowData = [curso.nombre];
+
+                    let promedioCurso = 0;
+
+                    // obtener notas por unidad
+                    for (const unidad of app.data.unidades) {
+                        const promedioUnidad = await calcularPromedioUnidad(app.currentUser.id, curso.id, unidad.id);
+                        rowData.push(promedioUnidad > 0 ? promedioUnidad : '-');
+                    }
+
+                    // promedio del curso
+                    promedioCurso = await calcularPromedioCurso(app.currentUser.id, curso.id);
+                    if (parseFloat(promedioCurso) > 0) {
+                        sumaPromedios += parseFloat(promedioCurso);
+                        cursosConNotas++;
+                        rowData.push(promedioCurso);
+                    } else {
+                        rowData.push('-');
+                    }
+
+                    rows.push(rowData);
+                }
+
+                // Generar tabla
+                doc.autoTable({
+                    startY: 75,
+                    head: headers,
+                    body: rows,
+                    headStyles: { fillColor: [66, 133, 244] },
+                    theme: 'grid'
+                });
+
+                // Promedio General
+                const promedioGeneral = cursosConNotas > 0 ? (sumaPromedios / cursosConNotas).toFixed(2) : '0.00';
+                const finalY = doc.lastAutoTable.finalY + 10;
+
+                doc.setFontSize(12);
+                doc.setFont(undefined, 'bold');
+                doc.text(`Promedio General: ${promedioGeneral}`, 14, finalY);
+
+                // Guardar PDF
+                doc.save(`Boleta_${app.currentUser.nombre_completo.replace(/\s+/g, '_')}_${anio}.pdf`);
+
+            } catch (error) {
+                console.error('Error generando PDF:', error);
+                alert('Hubo un error al generar el PDF. Por favor intenta nuevamente.');
+            }
+        }
 
         // ==========================================
         // VISTA DE BOLETAS CON FILTROS (ADMIN/COORDINADOR)
@@ -5927,7 +6192,8 @@
                             id,
                             nombre,
                             codigo,
-                            color
+                            color,
+                            descripcion
                         )
                     `)
                     .eq('estudiante_id', estudianteId)
@@ -6036,16 +6302,28 @@
                         const notaNumero = parseFloat(promedioUnidad);
 
                         if (notaNumero > 0) {
+                            const isIconMode = curso.descripcion && curso.descripcion.includes('[ICONOS]');
+                            let displayContent = `<strong style="font-size: 1.25rem;">${promedioUnidad}</strong>`;
+
+                            if (isIconMode) {
+                                const info = getGradingInfo(notaNumero);
+                                displayContent = `
+                                    <div style="font-size: 1.5rem;">${info.faceIcon}</div>
+                                    <div style="font-size: 0.8rem;">${info.simpleStars}</div>
+                                    <div style="font-weight: bold; font-size: 0.9rem;">${info.label}</div>
+                                `;
+                            }
+
                             const colorFondo = notaNumero >= 90 ? '#d4edda' :
                                 notaNumero >= 75 ? '#e7f3ff' :
                                     notaNumero >= 60 ? '#fff3cd' : '#f8d7da';
-                            const colorTexto = notaNumero >= 90 ? 'var(--success)' :
+                            const colorTexto = isIconMode ? 'inherit' : (notaNumero >= 90 ? 'var(--success)' :
                                 notaNumero >= 75 ? 'var(--facebook-blue)' :
-                                    notaNumero >= 60 ? '#856404' : 'var(--danger)';
+                                    notaNumero >= 60 ? '#856404' : 'var(--danger)');
 
                             html += `
-                                <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorFondo};">
-                                    <strong style="font-size: 1.25rem; color: ${colorTexto};">${promedioUnidad}</strong>
+                                <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorFondo}; color: ${colorTexto};">
+                                    ${displayContent}
                                 </td>
                             `;
                         } else {
@@ -6063,9 +6341,19 @@
                         promNumero >= 75 ? 'var(--facebook-blue)' :
                             promNumero >= 60 ? 'var(--warning)' : 'var(--danger)';
 
+                    const isIconModeProm = curso.descripcion && curso.descripcion.includes('[ICONOS]');
+                    let displayProm = `<strong style="font-size: 1.5rem;">${promedioCurso}</strong>`;
+                    if (isIconModeProm) {
+                        const info = getGradingInfo(promNumero);
+                        displayProm = `
+                            <div style="font-size: 1.5rem;">${info.faceIcon}</div>
+                            <div style="font-weight: bold; font-size: 1rem;">${info.label}</div>
+                        `;
+                    }
+
                     html += `
                             <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorPromFondo}; color: white;">
-                                <strong style="font-size: 1.5rem;">${promedioCurso}</strong>
+                                ${displayProm}
                             </td>
                         </tr>
                     `;
@@ -6492,12 +6780,15 @@
             let html = `
                 <!-- Encabezado de Boleta -->
                 <div class="card">
-                    <div style="text-align: center; padding: 2rem; background: linear-gradient(135deg, #4285f4, #1967d2); color: white; border-radius: var(--radius);">
-                        <h1 style="margin: 0; color: white;">📋 BOLETA DE CALIFICACIONES</h1>
-                        <h2 style="margin: 0.5rem 0; color: white;">${app.data.institucion?.nombre || 'Instituto Educativo'}</h2>
-                        <p style="margin: 0; opacity: 0.9;">Año Lectivo ${new Date().getFullYear()}</p>
-                    </div>
-                </div>
+            <div style="text-align: center; padding: 2rem; background: linear-gradient(135deg, #4285f4, #1967d2); color: white; border-radius: var(--radius);">
+                <h1 style="margin: 0; color: white;">📋 BOLETA DE CALIFICACIONES</h1>
+                <h2 style="margin: 0.5rem 0; color: white;">${app.data.institucion?.nombre || 'Instituto Educativo'}</h2>
+                <p style="margin: 0; opacity: 0.9;">Año Lectivo ${new Date().getFullYear()}</p>
+                <button class="btn btn-warning mt-2" onclick="downloadBoletaPDF()">
+                    📥 Descargar PDF
+                </button>
+            </div>
+        </div>
 
                 <!-- Datos del Estudiante -->
                 <div class="card">
@@ -6558,25 +6849,37 @@
                     const notaNumero = parseFloat(promedioUnidad);
 
                     if (notaNumero > 0) {
+                        const isIconMode = curso.descripcion && curso.descripcion.includes('[ICONOS]');
+                        let displayContent = `<strong style="font-size: 1.25rem;">${promedioUnidad}</strong>`;
+
+                        if (isIconMode) {
+                            const info = getGradingInfo(notaNumero);
+                            displayContent = `
+                                <div style="font-size: 1.5rem;">${info.faceIcon}</div>
+                                <div style="font-size: 0.8rem;">${info.simpleStars}</div>
+                                <div style="font-weight: bold; font-size: 0.9rem;">${info.label}</div>
+                            `;
+                        }
+
                         let colorFondo, colorTexto;
 
                         if (notaNumero >= 90) {
                             colorFondo = '#e8f0fe'; // Azul claro
-                            colorTexto = '#1967d2'; // Azul oscuro
+                            colorTexto = isIconMode ? 'inherit' : '#1967d2'; // Azul oscuro
                         } else if (notaNumero >= 70) {
                             colorFondo = '#fef7e0'; // Amarillo claro
-                            colorTexto = '#ea8600'; // Amarillo oscuro
+                            colorTexto = isIconMode ? 'inherit' : '#ea8600'; // Amarillo oscuro
                         } else if (notaNumero >= 60) {
                             colorFondo = '#e6f4ea'; // Verde claro
-                            colorTexto = '#137333'; // Verde oscuro
+                            colorTexto = isIconMode ? 'inherit' : '#137333'; // Verde oscuro
                         } else {
                             colorFondo = '#fce8e6'; // Rojo claro
-                            colorTexto = '#c5221f'; // Rojo oscuro
+                            colorTexto = isIconMode ? 'inherit' : '#c5221f'; // Rojo oscuro
                         }
 
                         html += `
-                            <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorFondo};">
-                                <strong style="font-size: 1.25rem; color: ${colorTexto};">${promedioUnidad}</strong>
+                            <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorFondo}; color: ${colorTexto};">
+                                ${displayContent}
                             </td>
                         `;
                     } else {
@@ -6601,9 +6904,19 @@
                     colorPromFondo = '#ea4335'; // Rojo Google
                 }
 
+                const isIconModeProm = curso.descripcion && curso.descripcion.includes('[ICONOS]');
+                let displayProm = `<strong style="font-size: 1.5rem;">${promedioCurso}</strong>`;
+                if (isIconModeProm) {
+                    const info = getGradingInfo(promNumero);
+                    displayProm = `
+                        <div style="font-size: 1.5rem;">${info.faceIcon}</div>
+                        <div style="font-weight: bold; font-size: 1rem;">${info.label}</div>
+                    `;
+                }
+
                 html += `
                         <td style="padding: 1rem; text-align: center; border: 1px solid var(--border-color); background: ${colorPromFondo}; color: white;">
-                            <strong style="font-size: 1.5rem;">${promedioCurso}</strong>
+                             ${displayProm}
                         </td>
                     </tr>
                 `;
@@ -6871,7 +7184,7 @@
                 // 3. Obtener cursos
                 const { data: cursosEstudiante } = await supabaseClient
                     .from('estudiante_cursos')
-                    .select('*, cursos(id, nombre, codigo)')
+                    .select('*, cursos(id, nombre, codigo, descripcion)')
                     .eq('estudiante_id', estudianteId)
                     .eq('activo', true);
 
@@ -6950,46 +7263,38 @@
             const seccionObj = app.data.secciones.find(s => s.id === estudiante.seccion_id);
             const nombreSeccion = seccionObj ? seccionObj.nombre : 'Unica';
 
-            yPos += 8;
-            doc.setFillColor(232, 240, 254);
-            doc.rect(margin, yPos, pageWidth - (margin * 2), 35, 'F');
+            estudiante.seccion_nombre = seccionObj ? seccionObj.nombre : 'Unica';
 
-            yPos += 5;
+            yPos += 8;
             doc.setFontSize(10);
             doc.setFont(undefined, 'bold');
             doc.setTextColor(25, 103, 210);
             doc.text('DATOS DEL ESTUDIANTE', margin + 3, yPos);
+            yPos += 2;
+            doc.setFillColor(232, 240, 254); // Light blue background
+            doc.roundedRect(margin, yPos, pageWidth - (margin * 2), 18, 3, 3, 'F');
 
-            yPos += 6;
-            doc.setFont(undefined, 'normal');
             doc.setTextColor(0, 0, 0);
+            const lineY = yPos + 6;
+            doc.setFont(undefined, 'bold');
+            doc.text('Nombre:', margin + 5, lineY);
+            doc.text('Código:', margin + 5, lineY + 5);
+            doc.text('Email:', margin + 5, lineY + 10);
 
-            // Columna Izquierda
-            doc.setFont(undefined, 'bold'); doc.text('Nombre:', margin + 3, yPos);
-            doc.setFont(undefined, 'normal'); doc.text(estudiante.nombre_completo, margin + 25, yPos);
+            doc.text('Grado:', pageWidth / 2 + 10, lineY);
+            doc.text('Sección:', pageWidth / 2 + 10, lineY + 5);
 
-            yPos += 5;
-            doc.setFont(undefined, 'bold'); doc.text('Código:', margin + 3, yPos);
-            doc.setFont(undefined, 'normal'); doc.text(estudiante.codigo_estudiante || 'N/A', margin + 25, yPos);
+            doc.setFont(undefined, 'normal');
+            doc.text(estudiante.nombre_completo, margin + 25, lineY);
+            doc.text(estudiante.codigo_estudiante || 'N/A', margin + 25, lineY + 5);
+            doc.text(estudiante.email || 'N/A', margin + 25, lineY + 10);
 
-            yPos += 5;
-            doc.setFont(undefined, 'bold'); doc.text('Email:', margin + 3, yPos);
-            doc.setFont(undefined, 'normal'); doc.text(estudiante.email, margin + 25, yPos);
+            doc.text(nombreGrado, pageWidth / 2 + 30, lineY);
+            doc.text(nombreSeccion, pageWidth / 2 + 30, lineY + 5);
 
-            // Columna Derecha
-            const xRight = pageWidth / 2 + 10;
-            let yRight = yPos - 10;
-
-            doc.setFont(undefined, 'bold'); doc.text('Grado:', xRight, yRight);
-            doc.setFont(undefined, 'normal'); doc.text(nombreGrado, xRight + 20, yRight);
-
-            yRight += 5;
-            doc.setFont(undefined, 'bold'); doc.text('Sección:', xRight, yRight);
-            doc.setFont(undefined, 'normal'); doc.text(nombreSeccion, xRight + 20, yRight);
+            yPos += 22; // Espacio para la tabla
 
             // 4. TABLA DE CALIFICACIONES (AQUÍ ESTÁ LA OPTIMIZACIÓN)
-            yPos = yPos + 15;
-
             const headers = ['CURSO'];
             app.data.unidades.forEach(function (u) {
                 headers.push('U' + u.numero);
@@ -7006,18 +7311,20 @@
                 const row = [cursoNombre];
 
                 for (const unidad of app.data.unidades) {
-                    const promedio = await calcularPromedioUnidad(estudiante.id, curso.id, unidad.id);
-                    row.push(promedio === '0.00' ? '-' : promedio);
+                    const datos = await obtenerDatosPromedio(estudiante.id, curso.id, unidad.id);
+                    // Pasamos el porcentaje real para que didDrawCell lo reconozca
+                    const perc = datos.max > 0 ? (datos.puntos / datos.max) * 100 : 0;
+                    row.push(datos.max > 0 ? perc : 0);
                 }
 
-                const promedioCurso = await calcularPromedioCurso(estudiante.id, curso.id);
-                row.push(promedioCurso);
+                const datosCurso = await obtenerDatosPromedio(estudiante.id, curso.id);
+                const percCurso = datosCurso.max > 0 ? (datosCurso.puntos / datosCurso.max) * 100 : 0;
+                row.push(datosCurso.max > 0 ? percCurso : 0);
 
-                if (parseFloat(promedioCurso) > 0) {
-                    sumaPromedios += parseFloat(promedioCurso);
+                if (datosCurso.max > 0) {
+                    sumaPromedios += percCurso;
                     cursosConNotas++;
                 }
-
                 tableData.push(row);
             }
 
@@ -7027,8 +7334,9 @@
                 body: tableData,
                 theme: 'grid',
                 styles: {
-                    fontSize: 7,       // ✅ CAMBIO: Letra más pequeña (antes 9)
-                    cellPadding: 1.5,  // ✅ CAMBIO: Celdas más delgadas (antes 3)
+                    fontSize: 6.5,
+                    cellPadding: 1,
+                    minCellHeight: 12, // ✅ Altura más compacta (antes 18.5)
                     halign: 'center',
                     valign: 'middle'
                 },
@@ -7036,43 +7344,98 @@
                     fillColor: [66, 133, 244],
                     textColor: [255, 255, 255],
                     fontStyle: 'bold',
-                    fontSize: 8        // ✅ CAMBIO: Encabezado proporcional
+                    fontSize: 7,
+                    minCellHeight: 7 // ✅ Encabezado con altura mínima
                 },
                 columnStyles: {
                     0: { halign: 'left', cellWidth: 50 }
                 },
-                didDrawCell: function (data) {
-                    // Mantengo tu lógica de colores intacta
-                    if (data.section === 'body' && data.column.index > 0 && data.column.index < headers.length - 1) {
+                didParseCell: function (data) {
+                    if (data.section === 'body' && data.column.index > 0) {
                         const valor = parseFloat(data.cell.raw);
-                        if (!isNaN(valor) && valor > 0) {
-                            let color;
-                            if (valor >= 90) color = [232, 240, 254];
-                            else if (valor >= 70) color = [254, 247, 224];
-                            else if (valor >= 60) color = [230, 244, 234];
-                            else color = [252, 232, 230];
+                        const cursoObj = cursosEstudiante[data.row.index].cursos;
+                        const isIconMode = cursoObj.descripcion && cursoObj.descripcion.includes('[ICONOS]');
 
-                            doc.setFillColor(color[0], color[1], color[2]);
-                            doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height, 'F');
-                            doc.setTextColor(0, 0, 0);
-                            doc.text(data.cell.text, data.cell.x + data.cell.width / 2, data.cell.y + data.cell.height / 2, { align: 'center', baseline: 'middle' });
+                        if (valor > 0) {
+                            if (isIconMode) {
+                                const info = getGradingInfo(valor);
+                                data.cell.text = [info.label]; // Ponemos solo el texto para el PDF
+                            } else {
+                                data.cell.text = [valor.toFixed(2)];
+                            }
+                        } else {
+                            data.cell.text = ['-'];
                         }
                     }
+                },
+                didDrawCell: function (data) {
+                    if (data.section !== 'body' || data.column.index === 0) return;
 
-                    if (data.section === 'body' && data.column.index === headers.length - 1) {
-                        const valor = parseFloat(data.cell.raw);
-                        let fillColor;
-                        if (valor >= 90) fillColor = [66, 133, 244];
-                        else if (valor >= 70) fillColor = [251, 188, 4];
-                        else if (valor >= 60) fillColor = [52, 168, 83];
-                        else fillColor = [234, 67, 53];
+                    const valor = parseFloat(data.cell.raw);
+                    if (isNaN(valor) || valor <= 0) return;
 
-                        doc.setFillColor(fillColor[0], fillColor[1], fillColor[2]);
-                        doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height, 'F');
-                        doc.setTextColor(255, 255, 255);
-                        doc.setFont(undefined, 'bold');
-                        doc.text(data.cell.text, data.cell.x + data.cell.width / 2, data.cell.y + data.cell.height / 2, { align: 'center', baseline: 'middle' });
+                    const isAverageCol = data.column.index === headers.length - 1;
+                    const cursoObj = cursosEstudiante[data.row.index].cursos;
+                    const isIconMode = cursoObj.descripcion && cursoObj.descripcion.includes('[ICONOS]');
+                    const info = getGradingInfo(valor);
+
+                    // 1. COLORES (Sincronizados EXACTAMENTE con la Web y getGradingInfo)
+                    let fillColor, textColor = [0, 0, 0];
+                    if (isAverageCol) {
+                        // Colores Vibrantes (Promedio)
+                        if (valor >= 90) fillColor = [251, 188, 4]; // Amarillo/Oro
+                        else if (valor >= 80) fillColor = [52, 168, 83]; // Verde
+                        else if (valor >= 70) fillColor = [66, 133, 244]; // Azul
+                        else if (valor >= 60) fillColor = [255, 167, 38]; // Naranja
+                        else fillColor = [234, 67, 53]; // Rojo
+                        textColor = [255, 255, 255];
+                    } else {
+                        // Colores Pastel (Unidades)
+                        if (valor >= 90) fillColor = [254, 247, 224];
+                        else if (valor >= 80) fillColor = [230, 244, 234];
+                        else if (valor >= 70) fillColor = [232, 240, 254];
+                        else if (valor >= 60) fillColor = [255, 243, 205];
+                        else fillColor = [252, 232, 230];
                     }
+
+                    // 2. FONDO
+                    doc.setFillColor(fillColor[0], fillColor[1], fillColor[2]);
+                    doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height, 'F');
+
+                    if (isIconMode) {
+                        // 3. ICONO (Refinamiento final para evitar desbordamiento)
+                        try {
+                            const imgSize = 2.8;
+                            const x = data.cell.x + (data.cell.width / 2) - (imgSize / 2);
+                            doc.addImage(emojiToDataURL(info.faceIcon), 'PNG', x, data.cell.y + 0.4, imgSize, imgSize);
+                        } catch (e) { }
+
+                        // 4. ESTRELLAS (Más compactas)
+                        try {
+                            const starSize = 1.5;
+                            const starCount = (info.simpleStars.match(/⭐/g) || []).length;
+                            const totalStarsWidth = starCount * starSize;
+                            let xStar = data.cell.x + (data.cell.width / 2) - (totalStarsWidth / 2);
+                            const starImg = emojiToDataURL('⭐');
+                            for (let i = 0; i < starCount; i++) {
+                                doc.addImage(starImg, 'PNG', xStar + (i * starSize), data.cell.y + 3.0, starSize, starSize);
+                            }
+                        } catch (e) { }
+                    }
+
+                    // 5. TEXTO (Reposicionado hacia arriba para mayor espacio inferior)
+                    doc.setTextColor(textColor[0], textColor[1], textColor[2]);
+                    doc.setFont(undefined, isAverageCol ? 'bold' : 'normal');
+                    const txt = isIconMode ? info.label : valor.toFixed(2);
+
+                    // Si es Iconos: Empujamos el texto hacia arriba (7.2) para evitar corte inferior
+                    // Si es Numérico: Centrado vertical absoluto.
+                    const yTxt = isIconMode ? data.cell.y + 7.2 : data.cell.y + (data.cell.height / 2);
+                    const baseline = 'middle';
+
+                    doc.text(txt, data.cell.x + data.cell.width / 2, yTxt, {
+                        align: 'center', baseline: baseline, maxWidth: data.cell.width - 2
+                    });
                 }
             });
 
@@ -7081,32 +7444,33 @@
 
             const promedioGeneral = cursosConNotas > 0 ? (sumaPromedios / cursosConNotas).toFixed(2) : '0.00';
             const aprobado = parseFloat(promedioGeneral) >= 60;
+            const promNum = parseFloat(promedioGeneral);
+            let boxColor;
 
             const boxWidth = 80;
-            const boxHeight = 30;
+            const boxHeight = 22; // Más compacto
             const boxX = (pageWidth - boxWidth) / 2;
 
-            let boxColor;
-            const promNum = parseFloat(promedioGeneral);
-            if (promNum >= 90) boxColor = [66, 133, 244];
-            else if (promNum >= 70) boxColor = [251, 188, 4];
-            else if (promNum >= 60) boxColor = [52, 168, 83];
-            else boxColor = [234, 67, 53];
+            if (promNum >= 90) boxColor = [251, 188, 4]; // Oro
+            else if (promNum >= 80) boxColor = [52, 168, 83]; // Verde
+            else if (promNum >= 70) boxColor = [66, 133, 244]; // Azul
+            else if (promNum >= 60) boxColor = [255, 167, 38]; // Naranja
+            else boxColor = [234, 67, 53]; // Rojo
 
             doc.setFillColor(boxColor[0], boxColor[1], boxColor[2]);
             doc.roundedRect(boxX, yPos, boxWidth, boxHeight, 3, 3, 'F');
 
             doc.setTextColor(255, 255, 255);
-            doc.setFontSize(10);
+            doc.setFontSize(8); // Era 10
             doc.setFont(undefined, 'bold');
-            doc.text('PROMEDIO GENERAL DEL AÑO', pageWidth / 2, yPos + 8, { align: 'center' });
+            doc.text('PROMEDIO GENERAL DEL AÑO', pageWidth / 2, yPos + 6, { align: 'center' });
 
-            doc.setFontSize(24);
-            doc.text(promedioGeneral, pageWidth / 2, yPos + 18, { align: 'center' });
+            doc.setFontSize(18); // Era 24
+            doc.text(promedioGeneral, pageWidth / 2, yPos + 13, { align: 'center' });
 
-            doc.setFontSize(12);
+            doc.setFontSize(9); // Era 12
             const estadoTexto = aprobado ? '✓ PROMOVIDO' : '✗ NO PROMOVIDO';
-            doc.text(estadoTexto, pageWidth / 2, yPos + 26, { align: 'center' });
+            doc.text(estadoTexto, pageWidth / 2, yPos + 19, { align: 'center' });
 
             // 6. ESCALA DE CALIFICACIONES (Original)
             yPos += 40;
@@ -7129,13 +7493,13 @@
             ];
 
             doc.autoTable({
-                startY: yPos,
+                startY: yPos + 3,
                 head: [['Rango', 'Calificación']],
                 body: escalaData,
                 theme: 'grid',
-                styles: { fontSize: 9, cellPadding: 2, halign: 'center' },
+                styles: { fontSize: 8, cellPadding: 2, halign: 'center' }, // ✅ Revertido a versión más legible
                 headStyles: { fillColor: [100, 100, 100], textColor: [255, 255, 255] },
-                columnStyles: { 0: { cellWidth: 30 }, 1: { cellWidth: 40 } },
+                columnStyles: { 0: { cellWidth: 35 }, 1: { cellWidth: 55 } },
                 margin: { left: margin }
             });
 
